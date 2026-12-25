@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="一款动态置换地雷的扫雷变体。踩雷后，游戏会高亮关键数字并说明这格为什么一定有雷。">
   <meta name="theme-color" content="#edf2f9">
-  <title>理论必胜扫雷</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="engine.js" defer></script>
-  <script src="app.js" defer></script>
+  <title>理论必胜扫雷 V1.0</title>
+  <link rel="stylesheet" href="style.css?v=1.0">
+  <script src="engine.js?v=1.0" defer></script>
+  <script src="app.js?v=1.0" defer></script>
 </head>
 <body>
   <main class="shell">
     <header class="masthead">
-      <h1>理论必胜扫雷</h1>
+      <h1>理论必胜扫雷<small>V1.0</small></h1>
       <p>有必胜策略的扫雷，踩雷后会解释为什么</p>
     </header>
 
@@ -33,6 +33,7 @@
         <div class="board-scroll">
           <div class="board" id="board" role="grid" aria-label="9 行 9 列的扫雷棋盘"></div>
         </div>
+        <p id="zone-warning" hidden>⚠ 开黄格前请核对所有旗子，有一处标错就会直接判负。</p>
         <div class="board-note">
           <span id="flag-stat">已标记 0 处</span>
           <span class="fate-stat" role="status" aria-atomic="true" hidden>
@@ -48,8 +49,8 @@
       <aside class="sidebar">
         <section class="panel status-panel" id="status-panel" data-state="playing"
                  aria-live="polite" aria-atomic="true">
-          <h2 id="status-title">选择第一格</h2>
-          <div id="status-body"><p>开局可以点任意格，第一下总是安全。</p></div>
+          <h2 id="status-title">大胆开格，谨慎插旗</h2>
+          <div id="status-body"><p>首格任选，第一下总是安全。</p></div>
         </section>
 
         <section class="panel controls" aria-labelledby="controls-title">
@@ -57,9 +58,9 @@
           <div class="setting">
             <div>
               <label for="auto-expand">自动辅助展开</label>
-              <p>旗数与数字相同就自动展开。</p>
+              <p id="expand-help">旗数匹配就立即展开。参与的旗子只要有一面不是必然地雷，就会判负。</p>
             </div>
-            <input type="checkbox" role="switch" id="auto-expand" checked>
+            <input type="checkbox" role="switch" id="auto-expand" aria-describedby="expand-help">
           </div>
           <div class="setting">
             <div>
@@ -99,14 +100,25 @@
           <summary>玩法与规则</summary>
           <ul>
             <li><strong>点到地雷时，只要能在保留已开数字和总雷数的前提下让落点变安全，游戏就会重排地雷。打开全部 <span id="rule-safe-count">71</span> 个安全格即获胜。</strong></li>
-            <li>任何时候都可以从全盘选格打开。插旗限于与已开格相邻的未开格，对角也算相邻。</li>
-            <li>旗数匹配时，可以展开已开数字周围的格子。触屏上轻点数字，鼠标则双击数字或同时按下左右键。插错旗可能踩雷。</li>
+            <li>首格任选。之后只能打开或标记与已开格相邻的格子，对角也算。黑色迷雾暂时不能打开。</li>
+            <li>所有相邻未开格都插旗后，迷雾变成黄色警戒区。打开黄格就表示确认所有旗子都正确。只要有一处标错，立即判负。开格前可以撤旗。</li>
+            <li>插旗可以暂记，展开前务必确认。手动和自动展开都会检查该数字周围的旗子。只要有一面旗所在的格子可能安全，就会立即判负，即使那里碰巧有雷。</li>
+            <li>旗数匹配时，轻点数字、双击数字或同时按下鼠标左右键即可展开。自动辅助展开默认关闭，开启时会立即处理已满足条件的数字。</li>
             <li>显然地雷提示开启时，展开会把周围的显然地雷计入旗数并插旗。关闭这项提示后，点到显然地雷也会输。</li>
           </ul>
         </details>
       </aside>
     </div>
   </main>
+  <dialog id="example" aria-labelledby="example-title" aria-describedby="example-info">
+    <header>
+      <h2 id="example-title">反例布局</h2>
+      <form method="dialog"><button class="restart" autofocus>返回棋盘</button></form>
+    </header>
+    <p id="example-info"></p>
+    <div id="example-grid" class="board" role="table" aria-label="反例布局"></div>
+    <p class="example-key">✹ 地雷　 <b>✓ 所指旗格安全</b>　 空格无雷</p>
+  </dialog>
   <template id="fate-mine">
     <span class="fate-mine" aria-hidden="true">
       <svg viewBox="0 0 64 64">

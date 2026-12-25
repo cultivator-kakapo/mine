@@ -17,6 +17,7 @@ const mineStat = document.querySelector("#mines-stat");
 const ruleSafeCount = document.querySelector("#rule-safe-count");
 const boardSize = document.querySelector("#board-size");
 const flagStat = document.querySelector("#flag-stat");
+const zoneWarning = document.querySelector("#zone-warning");
 const fateStat = document.querySelector(".fate-stat");
 const fateCount = document.querySelector("#fate-count");
 const mineTemplate = document.querySelector("#fate-mine");
@@ -35,10 +36,11 @@ const touchHoldMs = 500;
 const touchSlop = 10;
 
 const rejection = {
+  fog: "黑色迷雾暂时不能打开。请先打开或标记相邻格。",
   protected: "这个红格是显然地雷，可以插旗。",
   flagged: "请先撤掉这格的旗。",
   flagOutside: "只能在相邻未开格上插旗。",
-  flaggedNow: "旗已插上。",
+  flaggedNow: "已插旗。展开前请确认参与的每面旗都是必然地雷，否则会直接判负。",
   unflagged: "旗已撤掉。",
   chordUnavailable: "周围的有效旗数要等于数字，而且至少还有一格可处理。",
   chorded: "已处理这个数字周围的未开格。"
@@ -149,9 +151,66 @@ function formatCounts(counts) {
   return ranges.map(([min, max]) => min === max ? String(min) : min + "–" + max).join("、");
 }
 
+function showExample({ flag, example }) {
+  const { size, mineCount } = game.config;
+  const grid = document.querySelector("#example-grid");
+  document.querySelector("#example-info").textContent =
+    "这份布局有 " + mineCount + " 颗雷，符合所有已开数字，但 " + coordinate(flag) + " 没有雷。";
+  grid.replaceChildren();
+  grid.style.setProperty("--board-columns", size);
+  grid.classList.toggle("compact", size > 9);
+  for (let row = -1; row < size; row++) {
+    const line = element("div", "board-row");
+    line.setAttribute("role", "row");
+    for (let col = -1; col < size; col++) {
+      if (row < 0 || col < 0) {
+        const label = element("span", "axis", row < 0 ? letters[col] : String(row + 1));
+        label.setAttribute("role", row < 0 ? "columnheader" : "rowheader");
+        line.append(label);
+        continue;
+      }
+      const cell = row * size + col;
+      const count = game.opened.get(cell);
+      const tile = element("span", "tile");
+      tile.setAttribute("role", "cell");
+      let label = "安全";
+      if (cell === flag) {
+        tile.classList.add("example-safe");
+        tile.textContent = "✓";
+        label = "所指旗格，安全";
+      } else if (example.has(cell)) {
+        tile.classList.add("example-mine");
+        tile.textContent = "✹";
+        label = "地雷";
+      } else if (count !== undefined) {
+        tile.classList.add("opened");
+        tile.dataset.value = count;
+        tile.textContent = count || "";
+        label = "已开，周围 " + count + " 颗雷";
+      }
+      tile.setAttribute("aria-label", coordinate(cell) + "，" + label);
+      line.append(tile);
+    }
+    grid.append(line);
+  }
+  document.querySelector("#example").showModal();
+}
+
 function showLoss(loss) {
   statusTitle.textContent = coordinate(loss.cell) + " 踩雷";
-  if (loss.kind === "obvious") {
+  if (loss.kind === "misflag") {
+    const [clue] = loss.clues;
+    statusTitle.textContent = "标错旗，本局失败";
+    paragraphs("打开 " + coordinate(loss.cell) + " 时确认了所有旗子。",
+      coordinate(clue.cell) + " 显示 " + clue.count + "，周围却插了 " +
+      clue.unknown.length + " 面旗，至少有 " + (clue.unknown.length - clue.count) +
+      " 面标错。无论所选黄格有没有雷，都直接判负。");
+  } else if (loss.kind === "unproven") {
+    statusTitle.textContent = "展开失败 · 旗子未经证实";
+    paragraphs("展开 " + coordinate(loss.cell) + " 时使用了 " + coordinate(loss.flag) + " 的旗子。",
+      "根据已开数字和总雷数，" + coordinate(loss.flag) +
+      " 仍可能安全。展开要求每面参与的旗子都标在必然地雷上。");
+  } else if (loss.kind === "obvious") {
     const [clue] = loss.clues;
     paragraphs("显然地雷", coordinate(clue.cell) + " 显示 " + clue.count +
       "，周围恰好还有 " + clue.unknown.length + " 个未开格，所以这些格子全是雷。");
@@ -173,6 +232,13 @@ function showLoss(loss) {
       coordinate(loss.cell) + " 是必然地雷。");
   }
   statusBody.firstElementChild.className = "explanation-lead";
+  if (loss.example) {
+    const button = element("button", "restart show-example", "查看反例布局");
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => showExample(loss));
+    statusBody.append(button);
+  }
 
   const details = element("details");
   details.append(element("summary", "", "查看高亮线索"));
@@ -191,13 +257,25 @@ function updateTiles(state) {
   openStat.textContent = state.opened.size;
   flagStat.textContent = "已标记 " + state.flags.size + " 处";
   const evidence = new Set(state.loss?.clues.map((clue) => clue.cell));
+  const misflag = state.loss?.kind === "misflag";
+  const warning = state.status === "playing" && state.outsideMode === "warning" && state.board.outside.length > 0;
+  zoneWarning.hidden = !warning;
 
   for (const [cell, tile] of tiles.entries()) {
     const opened = state.opened.get(cell);
     const flagged = state.flags.has(cell);
     const obvious = hints.checked && state.obvious.has(cell);
-    const exploded = state.loss?.cell === cell;
-    const available = state.status === "playing" && opened === undefined;
+    const selected = state.loss?.cell === cell;
+    const exploded = selected && !state.loss.example;
+    const unproven = state.loss?.kind === "unproven" && state.loss.flag === cell;
+    const outside = opened === undefined && !state.board.frontier.has(cell);
+    const fog = outside && state.outsideMode === "fog";
+    const available = state.status === "playing" && opened === undefined && !fog;
+    tile.classList.toggle("fog", fog);
+    tile.classList.toggle("warning", outside && (warning || misflag));
+    tile.classList.toggle("failed-claim", selected && misflag);
+    tile.classList.toggle("conflict", unproven || (misflag && state.loss.clues[0].unknown.includes(cell)));
+    tile.setAttribute("aria-disabled", String(fog || state.status !== "playing"));
     tile.classList.toggle("available", available);
     tile.classList.toggle("opened", opened !== undefined);
     tile.classList.toggle("flagged", flagged);
@@ -205,12 +283,16 @@ function updateTiles(state) {
     tile.classList.toggle("evidence", evidence.has(cell));
     tile.classList.toggle("detonated", exploded);
     tile.dataset.value = opened ?? "";
-    tile.textContent = exploded ? "✹" : flagged ? "⚑" : obvious ? "•" : opened || "";
+    tile.textContent = selected && misflag ? "!" : exploded ? "✹" : flagged ? "⚑" : obvious ? "•" : opened || "";
     const description = [
       coordinate(cell),
       opened === undefined ? "未开" : "相邻 " + opened + " 颗雷"
     ];
     if (flagged) description.push("已标记");
+    if (unproven) description.push("该旗格可能安全");
+    if (fog) description.push("迷雾，暂不能打开");
+    if (warning && outside) description.push("警戒区，开格时有错旗即判负");
+    if (selected && misflag) description.push("确认时有错旗");
     if (obvious && !exploded) description.push("显然地雷");
     if (exploded) description.push("踩雷");
     if (evidence.has(cell)) description.push("推理线索");
@@ -236,11 +318,17 @@ function update(result) {
     paragraphs(game.config.safeCount + " 个安全格已全部打开。", "本局改变命运 " + game.fateChanges + " 次。");
     statusBody.lastElementChild.className = "fate-text";
   } else if (!game.opened.size) {
-    statusTitle.textContent = "选择第一格";
-    paragraphs(rejection[result] ?? "开局可以点任意格，第一下总是安全。");
+    statusTitle.textContent = "大胆开格，谨慎插旗";
+    paragraphs(rejection[result] ?? "首格任选，第一下总是安全。",
+      "主动开格时，只要这格可能安全，地雷就会为你让路。",
+      "用旗子展开时，每面参与的旗子都必须标在必然地雷上，否则直接判负。");
+  } else if (!zoneWarning.hidden) {
+    statusPanel.dataset.state = "warning";
+    statusTitle.textContent = "开新区前，请核对旗子";
+    paragraphs("每个数字周围的旗数都应等于该数字。打开黄格时，有错旗就会直接判负。", "不确定时可以先撤旗。");
   } else {
     statusTitle.textContent = "继续扫雷";
-    paragraphs(rejection[result] ?? "可以在全盘选择下一格。");
+    paragraphs(rejection[result] ?? "打开或标记与已开格相邻的格子，对角也算。黑色迷雾暂时不能打开。");
   }
 }
 
@@ -251,10 +339,11 @@ function moveFocus(cell, focus = false) {
   if (focus) tiles[cell].focus();
 }
 
-// A single chord can relocate several mines. Keep the visible board just before each reveal.
+// Keep the visible board just before a direct reveal, ahead of any automatic chords.
 function queueFateChange(cell) {
   fateQueue.push({
     cell, count: game.fateChanges, status: "playing",
+    board: game.board, outsideMode: game.outsideMode,
     opened: new Map(game.opened), flags: new Set(game.flags), obvious: game.obvious
   });
 }

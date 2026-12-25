@@ -229,11 +229,28 @@
         .flatMap((clue) => clue.unknown));
     }
 
+    get outsideMode() {
+      if (!this.opened.size) return "first";
+      // Flags can only be placed on the frontier, and flagged cells stay closed.
+      return this.flags.size === this.board.frontier.size ? "warning" : "fog";
+    }
+
     open(cell) {
       const { cells, neighbors, safeCount } = this.config;
       if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length ||
           this.status !== "playing" || this.opened.has(cell)) return "ignored";
       if (this.flags.has(cell)) return "flagged";
+      if (this.opened.size && !this.board.frontier.has(cell)) {
+        if (this.outsideMode === "fog") return "fog";
+        // Every unknown neighbor is flagged. One overfilled clue disproves the claim.
+        const conflict = this.board.clues.find(clue => clue.unknown.length > clue.count);
+        if (conflict) {
+          const flag = conflict.unknown.find(neighbor => !this.mines.has(neighbor));
+          this.loss = { kind: "misflag", cell, clues: [conflict], flag, example: new Set(this.mines) };
+          this.status = "lost";
+          return "lost";
+        }
+      }
       if (this.hints && this.obvious.has(cell)) return "protected";
       if (this.mines.has(cell)) {
         const replacement = this.obvious.has(cell)
@@ -283,10 +300,21 @@
       if (this.status !== "playing" || !this.opened.has(cell)) return "ignored";
       const plan = this.chordPlan(cell);
       if (!plan) return "chordUnavailable";
+      // Check the entire claim against the clues BEFORE revealing or marking anything.
+      // Obvious mines (including plan.mark) already have a one-clue proof.
+      for (const flag of this.config.neighbors[cell]) {
+        if (!this.flags.has(flag) || this.obvious.has(flag)) continue;
+        const example = compatibleLayout(this.board, flag);
+        if (example) {
+          const clue = this.board.clues.find(clue => clue.cell === cell);
+          this.loss = { kind: "unproven", cell, flag, example, clues: [clue] };
+          this.status = "lost";
+          return "lost";
+        }
+      }
       for (const neighbor of plan.mark) this.flags.add(neighbor);
       for (const neighbor of plan.targets) {
         const result = this.open(neighbor);
-        if (result === "protected") this.flags.add(neighbor);
         if (result === "won" || result === "lost") return result;
       }
       return "chorded";
